@@ -18,8 +18,8 @@
             "mini",
             "small"
         ],
-        "rom": "59KB",
-        "ram": "",
+        "rom": "~153KB",
+        "ram": "~9KB",
         "deps": {
             "components": [],
             "third_party": [
