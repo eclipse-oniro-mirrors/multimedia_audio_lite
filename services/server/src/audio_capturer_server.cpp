@@ -25,6 +25,9 @@ using namespace std;
 using namespace OHOS::Media;
 namespace OHOS {
 namespace Audio {
+
+constexpr int32_t WAIT_SURFACE_BUFFER_US = 10000;
+
 AudioCapturerServer *AudioCapturerServer::GetInstance()
 {
     static AudioCapturerServer mng;
@@ -71,22 +74,24 @@ void AudioCapturerServer::DropServer(pid_t pid, IpcIo *reply)
     WriteInt32(reply, MEDIA_OK);
 }
 
-SurfaceBuffer *AudioCapturerServer::GetCacheBuffer(void)
+SurfaceBuffer *AudioCapturerServer::GetCacheBuffer(Surface *surface)
 {
-    if (surface_ == nullptr) {
+    if (surface == nullptr) {
         MEDIA_ERR_LOG("No available serverStore in surface.");
         return nullptr;
     }
 
     if (bufCache_ == nullptr) {
-        bufCache_ = surface_->RequestBuffer();
+        bufCache_ = surface->RequestBuffer();
     }
     return bufCache_;
 }
 
-void AudioCapturerServer::CancelBuffer(SurfaceBuffer *buffer)
+void AudioCapturerServer::CancelBuffer(Surface *surface, SurfaceBuffer *buffer)
 {
-    surface_->CancelBuffer(buffer);
+    if (surface != nullptr) {
+        surface->CancelBuffer(buffer);
+    }
     FreeCacheBuffer();
 }
 
@@ -95,54 +100,70 @@ void AudioCapturerServer::FreeCacheBuffer(void)
     bufCache_ = nullptr;
 }
 
+bool AudioCapturerServer::ReadAudioBuffer(AudioCapturerServer *serverStore, \
+    SurfaceBuffer *surfaceBuf, void *buf, uint32_t size)
+{
+    if (serverStore == nullptr || serverStore->capturer_ == nullptr) {
+        MEDIA_ERR_LOG("No available serverStore in capturer.");
+        return false;
+    }
+    uint32_t offSet = sizeof(Timestamp);
+    int32_t readLen = serverStore->capturer_->Read((uint8_t *)buf + offSet, size - offSet, true);
+    if (readLen == ERR_INVALID_READ) {
+        return false;
+    }
+    Timestamp timestamp;
+    Timestamp::Timebase base = {};
+    bool ret =  serverStore->capturer_->GetTimestamp(timestamp, base);
+    if (!ret) {
+        MEDIA_ERR_LOG("No readtime get.");
+        return false;
+    }
+    errno_t retCopy = memcpy_s((uint8_t *)buf, sizeof(Timestamp), &timestamp, sizeof(Timestamp));
+    if (retCopy != EOK) {
+        MEDIA_ERR_LOG("retCopy = %x", retCopy);
+        return false;
+    }
+    surfaceBuf->SetSize(sizeof(Timestamp) + readLen);
+    return true;
+}
+
 void *AudioCapturerServer::ReadAudioDataProcess(void *serverStr)
 {
     AudioCapturerServer *serverStore = (AudioCapturerServer *)serverStr;
-    if (serverStore == nullptr || serverStore->surface_ == nullptr) {
+    if (serverStore == nullptr || serverStore->GetSurface() == nullptr) {
         MEDIA_ERR_LOG("No available serverStore in surface.");
         return nullptr;
     }
 
     MEDIA_INFO_LOG("thread work");
     while (!serverStore->threadExit_) {
-        /* request surface buffer */
-        SurfaceBuffer *surfaceBuf = serverStore->GetCacheBuffer();
-        if (surfaceBuf == nullptr) {
-            usleep(5000); // indicates 5000 microseconds
+        Surface *surface = serverStore->GetSurface();
+        if (surface == nullptr) {
+            usleep(WAIT_SURFACE_BUFFER_US);
             continue;
         }
-        uint32_t size = serverStore->surface_->GetSize();
+        /* request surface buffer */
+        SurfaceBuffer *surfaceBuf = serverStore->GetCacheBuffer(surface);
+        if (surfaceBuf == nullptr) {
+            usleep(WAIT_SURFACE_BUFFER_US);
+            continue;
+        }
+        uint32_t size = surface->GetSize();
         void *buf = surfaceBuf->GetVirAddr();
         if (buf == nullptr) {
-            serverStore->CancelBuffer(surfaceBuf);
+            serverStore->CancelBuffer(surface, surfaceBuf);
             continue;
         }
-        uint32_t offSet = sizeof(Timestamp);
-        /* Timestamp + audio data */
-        /* read frame data, and reserve timestamp space */
-        int32_t readLen = serverStore->capturer_->Read((uint8_t *)buf + offSet, size - offSet, true);
-        if (readLen == ERR_INVALID_READ) {
-            continue;
-        }
-
-        Timestamp timestamp;
-        Timestamp::Timebase base = {};
-        bool ret =  serverStore->capturer_->GetTimestamp(timestamp, base);
+        bool ret = serverStore->ReadAudioBuffer(serverStore, surfaceBuf, buf, size);
         if (!ret) {
-            MEDIA_ERR_LOG("No readtime get.");
             continue;
         }
-        errno_t retCopy = memcpy_s((uint8_t *)buf, sizeof(Timestamp), &timestamp, sizeof(Timestamp));
-        if (retCopy != EOK) {
-            MEDIA_ERR_LOG("retCopy = %x", retCopy);
-            continue;
-        }
-        surfaceBuf->SetSize(sizeof(Timestamp) + readLen);
 
         // flush buffer
-        if (serverStore->surface_->FlushBuffer(surfaceBuf) != 0) {
+        if (surface->FlushBuffer(surfaceBuf) != 0) {
             MEDIA_ERR_LOG("Flush surface buffer failed.");
-            serverStore->CancelBuffer(surfaceBuf);
+            serverStore->CancelBuffer(surface, surfaceBuf);
             ret = MEDIA_ERR;
             continue;
         }
@@ -152,12 +173,19 @@ void *AudioCapturerServer::ReadAudioDataProcess(void *serverStr)
     return nullptr;
 }
 
+Surface *AudioCapturerServer::GetSurface()
+{
+    std::lock_guard<std::mutex> lck(lock_);
+    return surface_;
+}
+
 int32_t AudioCapturerServer::SetSurfaceProcess(Surface *surface)
 {
     if (surface == nullptr) {
         MEDIA_INFO_LOG("Surface is null");
         return -1;
     }
+    std::lock_guard<std::mutex> lck(lock_);
     surface_ = surface;
 
     return 0;

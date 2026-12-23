@@ -63,6 +63,7 @@ public:
 private:
     void GetMinFrameCount(IpcIo *req, IpcIo *reply);
     int32_t SetSurfaceProcess(Surface *surface);
+    Surface *GetSurface();
     void SetInfo(AudioCapturerImpl *capturer, IpcIo *req, IpcIo *reply);
     void GetInfo(AudioCapturerImpl *capturer, IpcIo *reply);
     void Start(AudioCapturerImpl *capturer, IpcIo *reply);
@@ -71,9 +72,10 @@ private:
     void GetFrameCount(AudioCapturerImpl *capturer, IpcIo *reply);
     void GetStatus(AudioCapturerImpl *capturer, IpcIo *reply);
     void SetSurface(IpcIo *req, IpcIo *reply);
-    SurfaceBuffer *GetCacheBuffer(void);
-    void CancelBuffer(SurfaceBuffer *buffer);
+    SurfaceBuffer *GetCacheBuffer(Surface *surface);
+    void CancelBuffer(Surface *surface, SurfaceBuffer *buffer);
     void FreeCacheBuffer(void);
+    bool ReadAudioBuffer(AudioCapturerServer *serverStore, SurfaceBuffer *surfaceBuf, void *buf, uint32_t size);
 
     pid_t clientPid_ = -1;
     AudioCapturerImpl *capturer_ = nullptr;
